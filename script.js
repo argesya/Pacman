@@ -257,7 +257,8 @@ function isWall(col, row) {
   if (col < 0) return false;
   if (col >= COLS) return false;
   const tile = maze[row][col];
-  return tile === "#" || tile === "-" || tile === " ";
+  // " " is walkable floor (an eaten pellet or a gap), not a wall.
+  return tile === "#" || tile === "-";
 }
 
 function canMoveTo(entity, colDelta, rowDelta) {
@@ -269,67 +270,93 @@ function canMoveTo(entity, colDelta, rowDelta) {
   return !isWall(nextCol, nextRow);
 }
 
-function tileCenter(entity) {
-  const centerX = entity.col * TILE + TILE / 2;
-  const centerY = entity.row * TILE + TILE / 2;
-  return Math.abs(entity.x - centerX) < 2.5 && Math.abs(entity.y - centerY) < 2.5;
+// Tile centers sit at index * TILE + TILE / 2. Indexes -1 and COLS are the
+// off-screen centers used by the side tunnel.
+const CENTER_EPSILON = 0.001;
+
+function centerIndex(position) {
+  return (position - TILE / 2) / TILE;
+}
+
+function isAtTileCenter(entity) {
+  const ix = centerIndex(entity.x);
+  const iy = centerIndex(entity.y);
+  return Math.abs(ix - Math.round(ix)) * TILE < CENTER_EPSILON &&
+    Math.abs(iy - Math.round(iy)) * TILE < CENTER_EPSILON;
 }
 
 function snapEntity(entity) {
-  entity.x = entity.col * TILE + TILE / 2;
-  entity.y = entity.row * TILE + TILE / 2;
+  entity.x = Math.round(centerIndex(entity.x)) * TILE + TILE / 2;
+  entity.y = Math.round(centerIndex(entity.y)) * TILE + TILE / 2;
 }
 
-function moveEntity(entity, deltaSeconds) {
-  if (tileCenter(entity)) {
-    snapEntity(entity);
+function updateTile(entity) {
+  entity.col = Math.floor(entity.x / TILE);
+  entity.row = Math.max(0, Math.min(ROWS - 1, Math.floor(entity.y / TILE)));
+}
+
+// Moves an entity along its direction by speed * deltaSeconds. The distance is
+// walked center to center, so an entity always stops at (and may turn on) every
+// tile center it crosses, regardless of frame rate. `chooseDirection` is called
+// each time the entity sits exactly on an on-screen tile center.
+function moveEntity(entity, deltaSeconds, chooseDirection) {
+  let remaining = entity.speed * deltaSeconds;
+
+  for (let guard = 0; guard < 8; guard++) {
+    updateTile(entity);
+
+    if (isAtTileCenter(entity)) {
+      snapEntity(entity);
+      updateTile(entity);
+      if (entity.col >= 0 && entity.col < COLS) {
+        chooseDirection(entity);
+        const moving = entity.dir.col !== 0 || entity.dir.row !== 0;
+        if (moving && !canMoveTo(entity, entity.dir.col, entity.dir.row)) {
+          entity.dir = { col: 0, row: 0 };
+        }
+      }
+    }
+
+    const horizontal = entity.dir.col !== 0;
+    const sign = horizontal ? entity.dir.col : entity.dir.row;
+    if (sign === 0 || remaining <= 0) break;
+
+    const index = centerIndex(horizontal ? entity.x : entity.y);
+    const nearest = Math.round(index);
+    const onCenter = Math.abs(index - nearest) * TILE < CENTER_EPSILON;
+    const target = onCenter ? nearest + sign : (sign > 0 ? Math.ceil(index) : Math.floor(index));
+    const distanceToTarget = Math.abs(target - index) * TILE;
+
+    if (remaining < distanceToTarget) {
+      entity.x += entity.dir.col * remaining;
+      entity.y += entity.dir.row * remaining;
+      break;
+    }
+
+    remaining -= distanceToTarget;
+    const targetPosition = target * TILE + TILE / 2;
+    if (horizontal) {
+      entity.x = targetPosition;
+      // Side tunnel: leaving one off-screen center re-enters at the other side.
+      if (target < 0) entity.x = COLS * TILE + TILE / 2;
+      else if (target >= COLS) entity.x = -TILE / 2;
+    } else {
+      entity.y = targetPosition;
+    }
   }
 
-  const distance = entity.speed * deltaSeconds;
-  const horizontal = entity.dir.col * distance;
-  const vertical = entity.dir.row * distance;
+  updateTile(entity);
+}
 
-  const probe = {
-    col: entity.col,
-    row: entity.row
-  };
-  if (entity.dir.col > 0) probe.col = Math.floor((entity.x + TILE / 2 - 1) / TILE);
-  if (entity.dir.col < 0) probe.col = Math.floor((entity.x - TILE / 2 + 1) / TILE);
-  if (entity.dir.row > 0) probe.row = Math.floor((entity.y + TILE / 2 - 1) / TILE);
-  if (entity.dir.row < 0) probe.row = Math.floor((entity.y - TILE / 2 + 1) / TILE);
-
-  entity.x += horizontal;
-  entity.y += vertical;
-
-  if (entity.x < -TILE / 2) entity.x = canvas.width + TILE / 2;
-  if (entity.x > canvas.width + TILE / 2) entity.x = -TILE / 2;
-
-  entity.col = Math.floor(entity.x / TILE);
-  entity.row = Math.floor(entity.y / TILE);
-
-  if (entity.col < 0) entity.col = 0;
-  if (entity.col >= COLS) entity.col = COLS - 1;
-  if (entity.row < 0) entity.row = 0;
-  if (entity.row >= ROWS) entity.row = ROWS - 1;
+// Called by moveEntity each time Pac-Man is exactly on a tile center.
+function choosePacmanDirection(entity) {
+  if (canMoveTo(entity, entity.nextDir.col, entity.nextDir.row)) {
+    entity.dir = { ...entity.nextDir };
+  }
 }
 
 function updatePacman(deltaSeconds) {
-  if (!tileCenter(pacman)) {
-    if (pacman.dir.col !== 0) pacman.y = pacman.row * TILE + TILE / 2;
-    if (pacman.dir.row !== 0) pacman.x = pacman.col * TILE + TILE / 2;
-  }
-
-  if (tileCenter(pacman)) {
-    snapEntity(pacman);
-    if (canMoveTo(pacman, pacman.nextDir.col, pacman.nextDir.row)) {
-      pacman.dir = { ...pacman.nextDir };
-    }
-    if (!canMoveTo(pacman, pacman.dir.col, pacman.dir.row)) {
-      pacman.dir = { col: 0, row: 0 };
-    }
-  }
-
-  moveEntity(pacman, deltaSeconds);
+  moveEntity(pacman, deltaSeconds, choosePacmanDirection);
 
   pacman.mouth += pacman.mouthDirection * deltaSeconds * 9;
   if (pacman.mouth > 0.45 || pacman.mouth < 0.04) pacman.mouthDirection *= -1;
@@ -392,43 +419,43 @@ function getValidDirections(entity, allowReverse = true) {
   return available;
 }
 
+// Called by moveEntity each time a ghost is exactly on a tile center.
+function chooseGhostDirection(ghost) {
+  const available = getValidDirections(ghost, false);
+  if (!available.length) return;
+
+  let chosen;
+  if (ghost.vulnerable) {
+    chosen = available.reduce((worst, dir) => {
+      const nextCol = ghost.col + dir.col;
+      const nextRow = ghost.row + dir.row;
+      const distance = Math.hypot(nextCol - pacman.col, nextRow - pacman.row);
+      const worstCol = ghost.col + worst.col;
+      const worstRow = ghost.row + worst.row;
+      const worstDistance = Math.hypot(worstCol - pacman.col, worstRow - pacman.row);
+      return distance > worstDistance ? dir : worst;
+    }, available[0]);
+  } else if ((ghost.moveCounter + ghost.col + ghost.row) % 5 > 2) {
+    chosen = available.reduce((best, dir) => {
+      const nextCol = ghost.col + dir.col;
+      const nextRow = ghost.row + dir.row;
+      const distance = Math.hypot(nextCol - pacman.col, nextRow - pacman.row);
+      const bestCol = ghost.col + best.col;
+      const bestRow = ghost.row + best.row;
+      const bestDistance = Math.hypot(bestCol - pacman.col, bestRow - pacman.row);
+      return distance < bestDistance ? dir : best;
+    }, available[0]);
+  } else {
+    chosen = available[Math.floor(Math.random() * available.length)];
+  }
+  ghost.dir = chosen;
+}
+
 function updateGhost(ghost, deltaSeconds) {
   ghost.speed = ghostSpeed();
   ghost.moveCounter += deltaSeconds;
 
-  if (tileCenter(ghost)) {
-    snapEntity(ghost);
-    const available = getValidDirections(ghost, false);
-    if (available.length) {
-      let chosen;
-      if (ghost.vulnerable) {
-        chosen = available.reduce((worst, dir) => {
-          const nextCol = ghost.col + dir.col;
-          const nextRow = ghost.row + dir.row;
-          const distance = Math.hypot(nextCol - pacman.col, nextRow - pacman.row);
-          const worstCol = ghost.col + worst.col;
-          const worstRow = ghost.row + worst.row;
-          const worstDistance = Math.hypot(worstCol - pacman.col, worstRow - pacman.row);
-          return distance > worstDistance ? dir : worst;
-        }, available[0]);
-      } else if ((ghost.moveCounter + ghost.col + ghost.row) % 5 > 2) {
-        chosen = available.reduce((best, dir) => {
-          const nextCol = ghost.col + dir.col;
-          const nextRow = ghost.row + dir.row;
-          const distance = Math.hypot(nextCol - pacman.col, nextRow - pacman.row);
-          const bestCol = ghost.col + best.col;
-          const bestRow = ghost.row + best.row;
-          const bestDistance = Math.hypot(bestCol - pacman.col, bestRow - pacman.row);
-          return distance < bestDistance ? dir : best;
-        }, available[0]);
-      } else {
-        chosen = available[Math.floor(Math.random() * available.length)];
-      }
-      ghost.dir = chosen;
-    }
-  }
-
-  moveEntity(ghost, deltaSeconds);
+  moveEntity(ghost, deltaSeconds, chooseGhostDirection);
 
   if (ghost.eaten &&
       Math.abs(ghost.x - (ghost.homeCol * TILE + TILE / 2)) < 8 &&
