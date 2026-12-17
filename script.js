@@ -7,7 +7,161 @@ const TILE = 30;
 const COLS = 21;
 const ROWS = 23;
 
-const LEVEL_MAP = [
+// ---- Procedural level generation ------------------------------------------
+// A new maze is built every time the page loads. The left half is carved as a
+// random maze, then mirrored so the level is symmetric like the arcade original.
+// Dead ends are removed and a few extra openings add loops, so Pac-Man can
+// always keep moving and ghosts can't corner him in a one-tile cul-de-sac.
+// Open "?seed=123" in the URL to replay a specific maze.
+// Map symbols: # wall, . pellet, o power pellet, " " empty floor,
+// P Pac-Man start, G ghost start.
+const FOUR_DIRECTIONS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+
+function createRng(seed) {
+  let state = seed >>> 0;
+  return function random() {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function getLevelSeed() {
+  try {
+    const raw = new URLSearchParams(window.location.search).get("seed");
+    if (raw !== null && raw.trim() !== "" && Number.isFinite(Number(raw))) return Number(raw);
+  } catch (_) {
+    // No URL available: fall through to a random seed.
+  }
+  return Math.floor(Math.random() * 4294967296);
+}
+
+function buildSymmetricMaze(rand) {
+  const pick = (count) => Math.floor(rand() * count);
+  const grid = Array.from({ length: ROWS }, () => Array(COLS).fill("#"));
+  const interior = (col, row) => col >= 1 && col <= COLS - 2 && row >= 1 && row <= ROWS - 2;
+  // Open a tile and its mirror image across the vertical center line.
+  const open = (col, row) => {
+    grid[row][col] = ".";
+    grid[row][COLS - 1 - col] = ".";
+  };
+
+  // Rooms sit on odd tile coordinates; the tiles between two rooms are doors.
+  const halfRooms = (COLS - 1) / 4;
+  const roomRows = (ROWS - 1) / 2;
+  const seen = new Set(["0,0"]);
+  const stack = [[0, 0]];
+  open(1, 1);
+  while (stack.length) {
+    const [rx, ry] = stack[stack.length - 1];
+    const options = FOUR_DIRECTIONS.filter(([dx, dy]) => {
+      const nx = rx + dx;
+      const ny = ry + dy;
+      return nx >= 0 && nx < halfRooms && ny >= 0 && ny < roomRows && !seen.has(nx + "," + ny);
+    });
+    if (!options.length) {
+      stack.pop();
+      continue;
+    }
+    const [dx, dy] = options[pick(options.length)];
+    const nx = rx + dx;
+    const ny = ry + dy;
+    open(2 * rx + 1 + dx, 2 * ry + 1 + dy);
+    open(2 * nx + 1, 2 * ny + 1);
+    seen.add(nx + "," + ny);
+    stack.push([nx, ny]);
+  }
+
+  // Doors across the center line join the two halves.
+  const middle = (COLS - 1) / 2;
+  const linkRows = new Set();
+  const linkCount = 2 + pick(3);
+  while (linkRows.size < linkCount) linkRows.add(pick(roomRows));
+  linkRows.forEach((roomRow) => {
+    grid[2 * roomRow + 1][middle] = ".";
+  });
+
+  // Remove dead ends by knocking a door into a neighboring room.
+  for (let pass = 0; pass < 8; pass++) {
+    let changed = false;
+    for (let row = 1; row <= ROWS - 2; row++) {
+      for (let col = 1; col <= COLS - 2; col++) {
+        if (grid[row][col] !== ".") continue;
+        const exits = FOUR_DIRECTIONS.filter(([dx, dy]) => grid[row + dy][col + dx] !== "#").length;
+        if (exits !== 1) continue;
+        const doors = FOUR_DIRECTIONS.filter(([dx, dy]) =>
+          grid[row + dy][col + dx] === "#" &&
+          interior(col + 2 * dx, row + 2 * dy) &&
+          grid[row + 2 * dy][col + 2 * dx] === ".");
+        if (!doors.length) continue;
+        const [dx, dy] = doors[pick(doors.length)];
+        open(col + dx, row + dy);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // A handful of extra doors create loops to run around.
+  const extraDoors = 6 + pick(5);
+  for (let added = 0, tries = 0; added < extraDoors && tries < 400; tries++) {
+    const col = 1 + pick(COLS - 2);
+    const row = 1 + pick(ROWS - 2);
+    const isDoorSpot = (col % 2) !== (row % 2);
+    if (!isDoorSpot || grid[row][col] !== "#") continue;
+    open(col, row);
+    added++;
+  }
+
+  // Side tunnel in the middle row.
+  const tunnelRow = (ROWS - 1) / 2;
+  grid[tunnelRow][0] = " ";
+  grid[tunnelRow][COLS - 1] = " ";
+  return grid;
+}
+
+function isMazeConnected(grid) {
+  let total = 0;
+  for (const row of grid) for (const tile of row) if (tile !== "#") total++;
+  const seen = new Set(["1,1"]);
+  const queue = [[1, 1]];
+  for (let head = 0; head < queue.length; head++) {
+    const [col, row] = queue[head];
+    for (const [dx, dy] of FOUR_DIRECTIONS) {
+      const nc = col + dx;
+      const nr = row + dy;
+      if (nc < 0 || nc >= COLS || nr < 0 || nr >= ROWS) continue;
+      if (grid[nr][nc] === "#" || seen.has(nc + "," + nr)) continue;
+      seen.add(nc + "," + nr);
+      queue.push([nc, nr]);
+    }
+  }
+  return seen.size === total;
+}
+
+function generateLevelMap(seed) {
+  const rand = createRng(seed);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const grid = buildSymmetricMaze(rand);
+    if (!isMazeConnected(grid)) continue;
+
+    const bottom = ROWS - 2;
+    grid[bottom][(COLS - 1) / 2 - 1] = "P";
+    [[1, 1], [COLS - 2, 1], [1, bottom], [COLS - 2, bottom]].forEach(([col, row]) => {
+      grid[row][col] = "o";
+    });
+    [7, 9, 11, 13].forEach((col) => {
+      grid[9][col] = "G";
+    });
+    return grid.map((row) => row.join(""));
+  }
+  return FALLBACK_LEVEL_MAP.slice();
+}
+
+// Hand-made layout, only used if generation ever fails to produce a valid maze.
+const FALLBACK_LEVEL_MAP = [
   "#####################",
   "#.........#.........#",
   "#.###.###.#.###.###.#",
@@ -33,16 +187,13 @@ const LEVEL_MAP = [
   "#####################"
 ];
 
+let LEVEL_MAP = generateLevelMap(getLevelSeed());
+
 const DOM = {
   mainMenu: document.getElementById("main-menu"),
   gameScreen: document.getElementById("game-screen"),
   gameOver: document.getElementById("game-over"),
   playerName: document.getElementById("player-name"),
-  backgroundUpload: document.getElementById("background-upload"),
-  backgroundReset: document.getElementById("background-reset"),
-  backgroundPreview: document.getElementById("background-preview"),
-  backgroundPreviewImage: document.getElementById("background-preview-image"),
-  backgroundStatus: document.getElementById("background-status"),
   startButton: document.getElementById("start-button"),
   pauseButton: document.getElementById("pause-button"),
   resumeButton: document.getElementById("resume-button"),
@@ -86,87 +237,6 @@ let animationFrameId = 0;
 
 const STORAGE_LEADERBOARD = "pacmanLeaderboard";
 const STORAGE_HIGH_SCORE = "pacmanHighScore";
-const STORAGE_BACKGROUND = "pacmanCustomBackground";
-
-function applyCustomBackground(dataUrl) {
-  if (!dataUrl) {
-    document.body.style.removeProperty("background-image");
-    document.body.style.removeProperty("background-size");
-    document.body.style.removeProperty("background-position");
-    document.body.style.removeProperty("background-repeat");
-    document.body.style.removeProperty("background-attachment");
-    DOM.backgroundPreview.hidden = true;
-    DOM.backgroundPreviewImage.removeAttribute("src");
-    return;
-  }
-
-  document.body.style.backgroundImage =
-    `linear-gradient(rgba(5, 5, 5, 0.42), rgba(5, 5, 5, 0.42)), url("${dataUrl}")`;
-  document.body.style.backgroundSize = "cover";
-  document.body.style.backgroundPosition = "center";
-  document.body.style.backgroundRepeat = "no-repeat";
-  document.body.style.backgroundAttachment = "fixed";
-  DOM.backgroundPreviewImage.src = dataUrl;
-  DOM.backgroundPreview.hidden = false;
-}
-
-function loadCustomBackground() {
-  try {
-    const dataUrl = localStorage.getItem(STORAGE_BACKGROUND);
-    if (dataUrl) {
-      applyCustomBackground(dataUrl);
-      DOM.backgroundStatus.textContent = "BACKGROUND KUSTOM AKTIF";
-    }
-  } catch (_) {
-    DOM.backgroundStatus.textContent = "BACKGROUND TIDAK DAPAT DIMUAT";
-  }
-}
-
-function compressBackground(file) {
-  if (!file.type.startsWith("image/")) {
-    DOM.backgroundStatus.textContent = "PILIH FILE GAMBAR";
-    return;
-  }
-  if (file.size > 12 * 1024 * 1024) {
-    DOM.backgroundStatus.textContent = "UKURAN MAKSIMAL 12 MB";
-    return;
-  }
-
-  DOM.backgroundStatus.textContent = "MEMPROSES GAMBAR...";
-  const objectUrl = URL.createObjectURL(file);
-  const image = new Image();
-
-  image.onload = () => {
-    const maxWidth = 1920;
-    const maxHeight = 1080;
-    const scale = Math.min(1, maxWidth / image.naturalWidth, maxHeight / image.naturalHeight);
-    const width = Math.max(1, Math.round(image.naturalWidth * scale));
-    const height = Math.max(1, Math.round(image.naturalHeight * scale));
-    const output = document.createElement("canvas");
-    output.width = width;
-    output.height = height;
-    const outputContext = output.getContext("2d");
-    outputContext.fillStyle = "#050505";
-    outputContext.fillRect(0, 0, width, height);
-    outputContext.drawImage(image, 0, 0, width, height);
-
-    const dataUrl = output.toDataURL("image/jpeg", 0.82);
-    try {
-      localStorage.setItem(STORAGE_BACKGROUND, dataUrl);
-      applyCustomBackground(dataUrl);
-      DOM.backgroundStatus.textContent = "BACKGROUND BERHASIL DISIMPAN";
-    } catch (_) {
-      DOM.backgroundStatus.textContent = "PENYIMPANAN BROWSER PENUH";
-    }
-    URL.revokeObjectURL(objectUrl);
-  };
-
-  image.onerror = () => {
-    URL.revokeObjectURL(objectUrl);
-    DOM.backgroundStatus.textContent = "GAMBAR TIDAK DAPAT DIBACA";
-  };
-  image.src = objectUrl;
-}
 
 function readLeaderboard() {
   try {
@@ -243,25 +313,30 @@ function cloneMap() {
   return LEVEL_MAP.map((row) => row.split(""));
 }
 
-function findStartMarkers() {
-  const pacStart = { col: 10, row: 21 };
-  const ghostStarts = [
-    { col: 8, row: 14, color: "#ff3045" },
-    { col: 9, row: 14, color: "#ff72b8" },
-    { col: 11, row: 14, color: "#35eaff" },
-    { col: 12, row: 14, color: "#ff9d2e" }
-  ];
+const GHOST_COLORS = ["#ff3045", "#ff72b8", "#35eaff", "#ff9d2e"];
+let pacStartTile = { col: 9, row: 21 };
 
+function findStartMarkers() {
+  const ghostTiles = [];
   maze.forEach((row, rowIndex) => {
     row.forEach((tile, colIndex) => {
       if (tile === "P") {
-        pacStart.col = colIndex;
-        pacStart.row = rowIndex;
+        pacStartTile = { col: colIndex, row: rowIndex };
+        maze[rowIndex][colIndex] = ".";
+      } else if (tile === "G") {
+        ghostTiles.push({ col: colIndex, row: rowIndex });
         maze[rowIndex][colIndex] = ".";
       }
     });
   });
-  return { pacStart, ghostStarts };
+  // Maps without "G" markers (the hand-made fallback) use these default spots.
+  const defaults = [{ col: 8, row: 14 }, { col: 9, row: 14 }, { col: 11, row: 14 }, { col: 12, row: 14 }];
+  const tiles = ghostTiles.length >= GHOST_COLORS.length ? ghostTiles : defaults;
+  const ghostStarts = tiles.slice(0, GHOST_COLORS.length).map((tile, index) => ({
+    ...tile,
+    color: GHOST_COLORS[index]
+  }));
+  return { pacStart: pacStartTile, ghostStarts };
 }
 
 function resetEntities() {
@@ -1050,19 +1125,4 @@ DOM.playerName.addEventListener("keydown", (event) => {
   if (event.key === "Enter") startGame();
 });
 
-DOM.backgroundUpload.addEventListener("change", () => {
-  const file = DOM.backgroundUpload.files && DOM.backgroundUpload.files[0];
-  if (file) compressBackground(file);
-});
-
-DOM.backgroundReset.addEventListener("click", () => {
-  try {
-    localStorage.removeItem(STORAGE_BACKGROUND);
-  } catch (_) {}
-  DOM.backgroundUpload.value = "";
-  applyCustomBackground("");
-  DOM.backgroundStatus.textContent = "BACKGROUND DEFAULT DIPULIHKAN";
-});
-
-loadCustomBackground();
 updateMenuStats();
