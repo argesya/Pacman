@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#050505">
+  <title>PAC-MAN Retro Arcade</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="arcade-shell">
+    <section id="main-menu" class="screen active" aria-label="Halaman utama">
+      <div class="menu-card">
+        <h1 class="pacman-title" aria-label="PAC-MAN">PAC-MAN</h1>
+        <div class="title-pellets" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+
+        <label for="player-name">NAMA PEMAIN</label>
+        <input id="player-name" type="text" maxlength="12" autocomplete="name" placeholder="MASUKKAN NAMA" value="PLAYER">
+
+        <button id="start-button" class="primary-button" type="button">START GAME</button>
+
+        <div class="menu-stats">
+          <div>
+            <span>HIGH SCORE</span>
+            <strong id="menu-high-score">0</strong>
+          </div>
+          <div>
+            <span>TOP PLAYER</span>
+            <strong id="menu-top-player">-</strong>
+          </div>
+        </div>
+
+        <div class="controls-info">
+          <h2>CARA BERMAIN</h2>
+          <p><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> Gerakkan Pac-Man</p>
+          <p><kbd>SPACE</kbd> Pause / Resume</p>
+        </div>
+
+        <div class="leaderboard">
+          <h2>LOCAL LEADERBOARD</h2>
+          <ol id="leaderboard-list"></ol>
+        </div>
+      </div>
+    </section>
+
+    <section id="game-screen" class="screen" aria-label="Permainan Pac-Man">
+      <header class="hud">
+        <div class="hud-item">
+          <span>PLAYER</span>
+          <strong id="hud-player">PLAYER</strong>
+        </div>
+        <div class="hud-item">
+          <span>SCORE</span>
+          <strong id="current-score">0</strong>
+        </div>
+        <div class="hud-item">
+          <span>HIGH</span>
+          <strong id="hud-high-score">0</strong>
+        </div>
+        <div class="hud-item">
+          <span>LIVES</span>
+          <strong id="lives" aria-label="Sisa nyawa">● ● ●</strong>
+        </div>
+        <div class="hud-item">
+          <span>LEVEL</span>
+          <strong id="level">1</strong>
+        </div>
+        <button id="pause-button" class="hud-button" type="button">PAUSE</button>
+      </header>
+
+      <div class="game-layout">
+        <div class="canvas-frame">
+          <canvas id="game-canvas" width="630" height="690" aria-label="Canvas maze Pac-Man"></canvas>
+          <div id="pause-overlay" class="pause-overlay" hidden>
+            <h2>PAUSED</h2>
+            <button id="resume-button" type="button">RESUME</button>
+            <button id="restart-button" type="button">RESTART</button>
+          </div>
+          <div id="level-overlay" class="level-overlay" hidden>
+            <h2 id="level-overlay-title">LEVEL COMPLETE</h2>
+            <p id="level-overlay-message">BONUS +1000</p>
+          </div>
+        </div>
+
+        <nav class="d-pad" aria-label="Kontrol sentuh">
+          <button class="dpad-up" data-direction="up" type="button" aria-label="Atas">▲</button>
+          <button class="dpad-left" data-direction="left" type="button" aria-label="Kiri">◀</button>
+          <button class="dpad-center" type="button" tabindex="-1" aria-hidden="true">●</button>
+          <button class="dpad-right" data-direction="right" type="button" aria-label="Kanan">▶</button>
+          <button class="dpad-down" data-direction="down" type="button" aria-label="Bawah">▼</button>
+        </nav>
+      </div>
+    </section>
+
+    <section id="game-over" class="screen" aria-label="Game selesai">
+      <div class="game-over-card">
+        <h1 id="game-over-title">GAME OVER</h1>
+        <div id="new-record-banner" class="new-record" hidden>NEW RECORD!</div>
+        <p>PLAYER: <strong id="final-player"></strong></p>
+        <p>TOTAL SCORE: <strong id="final-score">0</strong></p>
+        <p>HIGH SCORE: <strong id="final-high-score">0</strong></p>
+        <button id="play-again-button" class="primary-button" type="button">PLAY AGAIN</button>
+        <button id="main-menu-button" class="secondary-button" type="button">BACK TO MAIN MENU</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>
