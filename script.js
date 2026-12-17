@@ -38,6 +38,11 @@ const DOM = {
   gameScreen: document.getElementById("game-screen"),
   gameOver: document.getElementById("game-over"),
   playerName: document.getElementById("player-name"),
+  backgroundUpload: document.getElementById("background-upload"),
+  backgroundReset: document.getElementById("background-reset"),
+  backgroundPreview: document.getElementById("background-preview"),
+  backgroundPreviewImage: document.getElementById("background-preview-image"),
+  backgroundStatus: document.getElementById("background-status"),
   startButton: document.getElementById("start-button"),
   pauseButton: document.getElementById("pause-button"),
   resumeButton: document.getElementById("resume-button"),
@@ -81,6 +86,87 @@ let animationFrameId = 0;
 
 const STORAGE_LEADERBOARD = "pacmanLeaderboard";
 const STORAGE_HIGH_SCORE = "pacmanHighScore";
+const STORAGE_BACKGROUND = "pacmanCustomBackground";
+
+function applyCustomBackground(dataUrl) {
+  if (!dataUrl) {
+    document.body.style.removeProperty("background-image");
+    document.body.style.removeProperty("background-size");
+    document.body.style.removeProperty("background-position");
+    document.body.style.removeProperty("background-repeat");
+    document.body.style.removeProperty("background-attachment");
+    DOM.backgroundPreview.hidden = true;
+    DOM.backgroundPreviewImage.removeAttribute("src");
+    return;
+  }
+
+  document.body.style.backgroundImage =
+    `linear-gradient(rgba(5, 5, 5, 0.42), rgba(5, 5, 5, 0.42)), url("${dataUrl}")`;
+  document.body.style.backgroundSize = "cover";
+  document.body.style.backgroundPosition = "center";
+  document.body.style.backgroundRepeat = "no-repeat";
+  document.body.style.backgroundAttachment = "fixed";
+  DOM.backgroundPreviewImage.src = dataUrl;
+  DOM.backgroundPreview.hidden = false;
+}
+
+function loadCustomBackground() {
+  try {
+    const dataUrl = localStorage.getItem(STORAGE_BACKGROUND);
+    if (dataUrl) {
+      applyCustomBackground(dataUrl);
+      DOM.backgroundStatus.textContent = "BACKGROUND KUSTOM AKTIF";
+    }
+  } catch (_) {
+    DOM.backgroundStatus.textContent = "BACKGROUND TIDAK DAPAT DIMUAT";
+  }
+}
+
+function compressBackground(file) {
+  if (!file.type.startsWith("image/")) {
+    DOM.backgroundStatus.textContent = "PILIH FILE GAMBAR";
+    return;
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    DOM.backgroundStatus.textContent = "UKURAN MAKSIMAL 12 MB";
+    return;
+  }
+
+  DOM.backgroundStatus.textContent = "MEMPROSES GAMBAR...";
+  const objectUrl = URL.createObjectURL(file);
+  const image = new Image();
+
+  image.onload = () => {
+    const maxWidth = 1920;
+    const maxHeight = 1080;
+    const scale = Math.min(1, maxWidth / image.naturalWidth, maxHeight / image.naturalHeight);
+    const width = Math.max(1, Math.round(image.naturalWidth * scale));
+    const height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const output = document.createElement("canvas");
+    output.width = width;
+    output.height = height;
+    const outputContext = output.getContext("2d");
+    outputContext.fillStyle = "#050505";
+    outputContext.fillRect(0, 0, width, height);
+    outputContext.drawImage(image, 0, 0, width, height);
+
+    const dataUrl = output.toDataURL("image/jpeg", 0.82);
+    try {
+      localStorage.setItem(STORAGE_BACKGROUND, dataUrl);
+      applyCustomBackground(dataUrl);
+      DOM.backgroundStatus.textContent = "BACKGROUND BERHASIL DISIMPAN";
+    } catch (_) {
+      DOM.backgroundStatus.textContent = "PENYIMPANAN BROWSER PENUH";
+    }
+    URL.revokeObjectURL(objectUrl);
+  };
+
+  image.onerror = () => {
+    URL.revokeObjectURL(objectUrl);
+    DOM.backgroundStatus.textContent = "GAMBAR TIDAK DAPAT DIBACA";
+  };
+  image.src = objectUrl;
+}
 
 function readLeaderboard() {
   try {
@@ -187,9 +273,11 @@ function resetEntities() {
     y: pacStart.row * TILE + TILE / 2,
     dir: { col: 0, row: 0 },
     nextDir: { col: 0, row: 0 },
+    facing: { col: 1, row: 0 },
     speed: 112,
-    mouth: 0,
-    mouthDirection: 1
+    mouth: MOUTH_IDLE,
+    mouthPhase: 0,
+    mouthMoving: false
   };
 
   ghosts = ghostStarts.map((start, index) => ({
@@ -203,6 +291,8 @@ function resetEntities() {
     eaten: false,
     homeCol: start.col,
     homeRow: start.row,
+    chaseTimer: 0,
+    role: index === 1 ? "ambush" : "chase",
     moveCounter: index * 0.25
   }));
 }
@@ -348,6 +438,29 @@ function moveEntity(entity, deltaSeconds, chooseDirection) {
   updateTile(entity);
 }
 
+// Mouth angle (radians, half-opening). The mouth follows a smooth cosine wave
+// while moving and eases to a half-open pose when stopped, so it never snaps.
+const MOUTH_MIN = 0.03;
+const MOUTH_MAX = 0.75;
+const MOUTH_IDLE = 0.35;
+const MOUTH_SPEED = 16; // radians of animation phase per second
+
+function updateMouth(deltaSeconds) {
+  const moving = pacman.dir.col !== 0 || pacman.dir.row !== 0;
+  if (moving) {
+    if (!pacman.mouthMoving) {
+      // Resume the wave from the current opening so there is no jump.
+      const n = (pacman.mouth - MOUTH_MIN) / (MOUTH_MAX - MOUTH_MIN);
+      pacman.mouthPhase = Math.acos(Math.max(-1, Math.min(1, 2 * n - 1)));
+    }
+    pacman.mouthPhase += deltaSeconds * MOUTH_SPEED;
+    pacman.mouth = MOUTH_MIN + (MOUTH_MAX - MOUTH_MIN) * (0.5 + 0.5 * Math.cos(pacman.mouthPhase));
+  } else {
+    pacman.mouth += (MOUTH_IDLE - pacman.mouth) * Math.min(1, deltaSeconds * 12);
+  }
+  pacman.mouthMoving = moving;
+}
+
 // Called by moveEntity each time Pac-Man is exactly on a tile center.
 function choosePacmanDirection(entity) {
   if (canMoveTo(entity, entity.nextDir.col, entity.nextDir.row)) {
@@ -357,9 +470,9 @@ function choosePacmanDirection(entity) {
 
 function updatePacman(deltaSeconds) {
   moveEntity(pacman, deltaSeconds, choosePacmanDirection);
+  if (pacman.dir.col !== 0 || pacman.dir.row !== 0) pacman.facing = { ...pacman.dir };
 
-  pacman.mouth += pacman.mouthDirection * deltaSeconds * 9;
-  if (pacman.mouth > 0.45 || pacman.mouth < 0.04) pacman.mouthDirection *= -1;
+  updateMouth(deltaSeconds);
 
   const col = Math.floor(pacman.x / TILE);
   const row = Math.floor(pacman.y / TILE);
@@ -419,41 +532,154 @@ function getValidDirections(entity, allowReverse = true) {
   return available;
 }
 
+// ---- Ghost AI -------------------------------------------------------------
+// Ghosts patrol randomly until they spot Pac-Man (clear line of sight down a
+// corridor, or very close by path). Once spotted they chase along the real
+// shortest path through the maze for a few seconds, even after losing sight.
+const UNREACHABLE = 999;
+
+function clampInt(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function tileOf(entity) {
+  return {
+    col: clampInt(Math.round(centerIndex(entity.x)), 0, COLS - 1),
+    row: clampInt(Math.round(centerIndex(entity.y)), 0, ROWS - 1)
+  };
+}
+
+// Breadth-first walking distance from (startCol, startRow) to every tile.
+function pathDistanceMap(startCol, startRow) {
+  const dist = new Array(ROWS * COLS).fill(UNREACHABLE);
+  if (isWall(startCol, startRow)) return dist;
+  const queue = [[startCol, startRow]];
+  dist[startRow * COLS + startCol] = 0;
+  for (let head = 0; head < queue.length; head++) {
+    const [col, row] = queue[head];
+    const next = dist[row * COLS + col] + 1;
+    for (const [dc, dr] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const nc = col + dc;
+      const nr = row + dr;
+      if (nc < 0 || nc >= COLS || nr < 0 || nr >= ROWS || isWall(nc, nr)) continue;
+      if (dist[nr * COLS + nc] !== UNREACHABLE) continue;
+      dist[nr * COLS + nc] = next;
+      queue.push([nc, nr]);
+    }
+  }
+  return dist;
+}
+
+function distanceAt(map, col, row) {
+  if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return UNREACHABLE;
+  return map[row * COLS + col];
+}
+
+// Cached per Pac-Man tile; used for spotting and for fleeing.
+let pacmanMapKey = "";
+let pacmanMap = null;
+function getPacmanDistanceMap() {
+  const tile = tileOf(pacman);
+  const key = tile.col + "," + tile.row;
+  if (key !== pacmanMapKey) {
+    pacmanMapKey = key;
+    pacmanMap = pathDistanceMap(tile.col, tile.row);
+  }
+  return pacmanMap;
+}
+
+function hasLineOfSight(from, to, maxTiles) {
+  if (from.col !== to.col && from.row !== to.row) return false;
+  const stepCol = Math.sign(to.col - from.col);
+  const stepRow = Math.sign(to.row - from.row);
+  const length = Math.abs(to.col - from.col) + Math.abs(to.row - from.row);
+  if (length > maxTiles) return false;
+  for (let i = 1; i < length; i++) {
+    if (isWall(from.col + stepCol * i, from.row + stepRow * i)) return false;
+  }
+  return true;
+}
+
+function sightRange() {
+  return Math.min(7 + level, 14);
+}
+
+function chaseDuration() {
+  return Math.min(4 + level * 0.5, 8);
+}
+
+function canSpotPacman(ghost) {
+  const ghostTile = tileOf(ghost);
+  const pacTile = tileOf(pacman);
+  if (hasLineOfSight(ghostTile, pacTile, sightRange())) return true;
+  return distanceAt(getPacmanDistanceMap(), ghostTile.col, ghostTile.row) <= 4;
+}
+
+// Where a chasing ghost is heading. The "ambush" ghost aims a few tiles ahead
+// of Pac-Man (if that tile is open) so the pack comes from different sides.
+function chaseTarget(ghost) {
+  const pacTile = tileOf(pacman);
+  if (ghost.role === "ambush" && (pacman.dir.col || pacman.dir.row)) {
+    for (let ahead = 4; ahead >= 1; ahead--) {
+      const col = pacTile.col + pacman.dir.col * ahead;
+      const row = pacTile.row + pacman.dir.row * ahead;
+      if (col >= 0 && col < COLS && row >= 0 && row < ROWS && !isWall(col, row)) {
+        return { col, row };
+      }
+    }
+  }
+  return pacTile;
+}
+
+function pickBestDirection(ghost, available, map, wantFarthest) {
+  let bestScore = wantFarthest ? -1 : UNREACHABLE + 1;
+  let candidates = [];
+  available.forEach((dir) => {
+    const d = distanceAt(map, ghost.col + dir.col, ghost.row + dir.row);
+    const better = wantFarthest ? d > bestScore : d < bestScore;
+    if (better) {
+      bestScore = d;
+      candidates = [dir];
+    } else if (d === bestScore) {
+      candidates.push(dir);
+    }
+  });
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
 // Called by moveEntity each time a ghost is exactly on a tile center.
 function chooseGhostDirection(ghost) {
-  const available = getValidDirections(ghost, false);
+  const chasing = !ghost.vulnerable && ghost.chaseTimer > 0;
+  // A chasing ghost may turn around at once; otherwise a ghost that spots
+  // Pac-Man while heading away would keep running away from him.
+  const available = getValidDirections(ghost, chasing);
   if (!available.length) return;
 
-  let chosen;
   if (ghost.vulnerable) {
-    chosen = available.reduce((worst, dir) => {
-      const nextCol = ghost.col + dir.col;
-      const nextRow = ghost.row + dir.row;
-      const distance = Math.hypot(nextCol - pacman.col, nextRow - pacman.row);
-      const worstCol = ghost.col + worst.col;
-      const worstRow = ghost.row + worst.row;
-      const worstDistance = Math.hypot(worstCol - pacman.col, worstRow - pacman.row);
-      return distance > worstDistance ? dir : worst;
-    }, available[0]);
-  } else if ((ghost.moveCounter + ghost.col + ghost.row) % 5 > 2) {
-    chosen = available.reduce((best, dir) => {
-      const nextCol = ghost.col + dir.col;
-      const nextRow = ghost.row + dir.row;
-      const distance = Math.hypot(nextCol - pacman.col, nextRow - pacman.row);
-      const bestCol = ghost.col + best.col;
-      const bestRow = ghost.row + best.row;
-      const bestDistance = Math.hypot(bestCol - pacman.col, bestRow - pacman.row);
-      return distance < bestDistance ? dir : best;
-    }, available[0]);
+    ghost.dir = pickBestDirection(ghost, available, getPacmanDistanceMap(), true);
+  } else if (chasing) {
+    const target = chaseTarget(ghost);
+    ghost.dir = pickBestDirection(ghost, available, pathDistanceMap(target.col, target.row), false);
   } else {
-    chosen = available[Math.floor(Math.random() * available.length)];
+    // Patrol: keep going straight most of the time, otherwise pick any exit.
+    const straight = available.find((dir) => dir.col === ghost.dir.col && dir.row === ghost.dir.row);
+    ghost.dir = straight && Math.random() < 0.6
+      ? straight
+      : available[Math.floor(Math.random() * available.length)];
   }
-  ghost.dir = chosen;
 }
 
 function updateGhost(ghost, deltaSeconds) {
   ghost.speed = ghostSpeed();
   ghost.moveCounter += deltaSeconds;
+
+  if (ghost.eaten || ghost.vulnerable) {
+    ghost.chaseTimer = 0;
+  } else if (canSpotPacman(ghost)) {
+    ghost.chaseTimer = chaseDuration();
+  } else if (ghost.chaseTimer > 0) {
+    ghost.chaseTimer = Math.max(0, ghost.chaseTimer - deltaSeconds);
+  }
 
   moveEntity(ghost, deltaSeconds, chooseGhostDirection);
 
@@ -518,6 +744,7 @@ function handleDying(deltaSeconds) {
       ghost.dir = index % 2 === 0 ? { col: -1, row: 0 } : { col: 1, row: 0 };
       ghost.eaten = false;
       ghost.vulnerable = false;
+      ghost.chaseTimer = 0;
     });
     powerTimer = 0;
     gameState = "playing";
@@ -656,10 +883,12 @@ function drawMaze() {
 }
 
 function drawPacman() {
+  // Face the last direction of travel, so the mouth keeps pointing that way
+  // when Pac-Man stops.
   let rotation = 0;
-  if (pacman.dir.col === -1) rotation = Math.PI;
-  if (pacman.dir.row === -1) rotation = -Math.PI / 2;
-  if (pacman.dir.row === 1) rotation = Math.PI / 2;
+  if (pacman.facing.col === -1) rotation = Math.PI;
+  if (pacman.facing.row === -1) rotation = -Math.PI / 2;
+  if (pacman.facing.row === 1) rotation = Math.PI / 2;
 
   ctx.save();
   ctx.translate(pacman.x, pacman.y);
@@ -668,9 +897,8 @@ function drawPacman() {
   ctx.fillStyle = "#ffe500";
   ctx.shadowColor = "#ffe500";
   ctx.shadowBlur = 8;
-  const mouth = pacman.dir.col === 0 && pacman.dir.row === 0 ? 0.12 : pacman.mouth;
   ctx.moveTo(0, 0);
-  ctx.arc(0, 0, 12.5, mouth, Math.PI * 2 - mouth);
+  ctx.arc(0, 0, 12.5, pacman.mouth, Math.PI * 2 - pacman.mouth);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
@@ -822,4 +1050,19 @@ DOM.playerName.addEventListener("keydown", (event) => {
   if (event.key === "Enter") startGame();
 });
 
+DOM.backgroundUpload.addEventListener("change", () => {
+  const file = DOM.backgroundUpload.files && DOM.backgroundUpload.files[0];
+  if (file) compressBackground(file);
+});
+
+DOM.backgroundReset.addEventListener("click", () => {
+  try {
+    localStorage.removeItem(STORAGE_BACKGROUND);
+  } catch (_) {}
+  DOM.backgroundUpload.value = "";
+  applyCustomBackground("");
+  DOM.backgroundStatus.textContent = "BACKGROUND DEFAULT DIPULIHKAN";
+});
+
+loadCustomBackground();
 updateMenuStats();
